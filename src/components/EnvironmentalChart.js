@@ -245,9 +245,20 @@ const EnvironmentalChart = ({ data, onRefresh, timeRange = 24, onTimeRangeChange
         </div>
       ) : (
         <div className="flex justify-center items-center h-32">
-          <p className="text-gray-500">
-            {formattedData.length > 0 ? '表示する項目を選んでください' : 'データがありません'}
-          </p>
+          {formattedData.length > 0 ? (
+            <p className="text-gray-500">表示する項目を選んでください</p>
+          ) : localTimeRange > 24 ? (
+            // 24時間を超える期間は1時間ごとのまとめ（environmental_hourly）だけを読む
+            <div className="text-center text-sm text-gray-500 space-y-1">
+              <p>この期間のデータがありません</p>
+              <p className="text-xs">
+                2日間・1週間のグラフは、Raspberry Pi が作る「1時間ごとのまとめ」から表示します。<br />
+                まだ作られていない場合は 24時間 を選ぶと表示できます。
+              </p>
+            </div>
+          ) : (
+            <p className="text-gray-500">データがありません</p>
+          )}
         </div>
       )}
 
