@@ -1,7 +1,39 @@
 import React, { useState, useEffect } from 'react';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea, ResponsiveContainer } from 'recharts';
 import { Clock, RefreshCw } from 'lucide-react';
-import { calcHumidityDeficit } from '../utils/humidityDeficit';
+import { calcHumidityDeficit, HUMIDITY_DEFICIT_RANGE } from '../utils/humidityDeficit';
+
+// 最新の値（末尾から探す）
+const latestValue = (rows, key) => {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const v = rows[i][key];
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+  }
+  return null;
+};
+
+// Y軸の範囲: データの最小〜最大に余白をつける。
+// 変化が小さすぎて線がギザギザに見えないよう、最低限の幅（minSpan）を確保する。
+export const yDomain = (rows, metric) => {
+  const values = rows
+    .map(r => r[metric.id])
+    .filter(v => typeof v === 'number' && Number.isFinite(v));
+  if (values.length === 0) return ['auto', 'auto'];
+  let min = Math.min(...values);
+  let max = Math.max(...values);
+  const span = max - min;
+  if (span < metric.minSpan) {
+    const mid = (min + max) / 2;
+    min = mid - metric.minSpan / 2;
+    max = mid + metric.minSpan / 2;
+  } else {
+    min -= span * 0.1;
+    max += span * 0.1;
+  }
+  if (metric.floor != null) min = Math.max(metric.floor, min);
+  if (metric.ceil != null) max = Math.min(metric.ceil, max);
+  return [Math.floor(min), Math.ceil(max)];
+};
 
 const EnvironmentalChart = ({ data, onRefresh, timeRange = 24, onTimeRangeChange }) => {
   const [selectedMetrics, setSelectedMetrics] = useState(['temperature', 'humidity', 'soilMoisture', 'humidityDeficit']);
@@ -14,12 +46,12 @@ const EnvironmentalChart = ({ data, onRefresh, timeRange = 24, onTimeRangeChange
 
   // メトリクスの定義
   const metrics = [
-    { id: 'temperature', name: '温度', color: '#ef4444', unit: '°C' },
-    { id: 'humidity', name: '湿度', color: '#3b82f6', unit: '%' },
-    { id: 'soilMoisture', name: '土壌水分', color: '#10b981', unit: '%' },
-    { id: 'humidityDeficit', name: '飽差', color: '#f97316', unit: 'g/m³' },
-    { id: 'light', name: '光量', color: '#f59e0b', unit: 'lux' },
-    { id: 'co2', name: 'CO2', color: '#8b5cf6', unit: 'ppm' }
+    { id: 'temperature', name: '温度', color: '#ef4444', unit: '°C', digits: 1, minSpan: 4 },
+    { id: 'humidity', name: '湿度', color: '#3b82f6', unit: '%', digits: 0, minSpan: 10, floor: 0, ceil: 100 },
+    { id: 'soilMoisture', name: '土壌水分', color: '#10b981', unit: '%', digits: 0, minSpan: 10, floor: 0, ceil: 100 },
+    { id: 'humidityDeficit', name: '飽差', color: '#f97316', unit: 'g/m³', digits: 1, minSpan: 4, floor: 0 },
+    { id: 'light', name: '光量', color: '#f59e0b', unit: 'lux', digits: 0, minSpan: 100, floor: 0 },
+    { id: 'co2', name: 'CO2', color: '#8b5cf6', unit: 'ppm', digits: 0, minSpan: 100, floor: 0 }
   ];
 
   // メトリクスの選択を切り替える
@@ -39,31 +71,18 @@ const EnvironmentalChart = ({ data, onRefresh, timeRange = 24, onTimeRangeChange
     }
   };
 
-  // カスタムツールチップ
-  const CustomTooltip = ({ active, payload, label }) => {
-    if (active && payload && payload.length) {
-      return (
-        <div className="bg-white p-3 border border-gray-200 shadow-sm rounded">
-          <p className="font-medium text-sm text-gray-700 mb-2">{label}</p>
-          {payload.map((entry, index) => {
-            const metric = metrics.find(m => m.id === entry.dataKey);
-            return (
-              <div key={`item-${index}`} className="flex items-center text-sm mb-1">
-                <div 
-                  className="w-3 h-3 rounded-full mr-2" 
-                  style={{ backgroundColor: entry.color }}
-                />
-                <span className="text-gray-600">{metric?.name}: </span>
-                <span className="font-medium ml-1">
-                  {entry.value != null ? entry.value.toFixed(1) : 'N/A'} {metric?.unit}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      );
-    }
-    return null;
+  // カスタムツールチップ（グラフごとにその項目の値を表示）
+  const CustomTooltip = ({ active, payload, label, metric }) => {
+    if (!active || !payload || !payload.length) return null;
+    const value = payload[0].value;
+    return (
+      <div className="bg-white px-2 py-1 border border-gray-200 shadow-sm rounded text-xs">
+        <span className="text-gray-500 mr-2">{label}</span>
+        <span className="font-medium" style={{ color: metric.color }}>
+          {value != null ? value.toFixed(metric.digits) : 'N/A'} {metric.unit}
+        </span>
+      </div>
+    );
   };
 
   // タイムスタンプをDateに変換（Firestore Timestamp にも対応）
@@ -103,6 +122,9 @@ const EnvironmentalChart = ({ data, onRefresh, timeRange = 24, onTimeRangeChange
   };
 
   const formattedData = formatData(data);
+  const visibleMetrics = metrics.filter(
+    m => selectedMetrics.includes(m.id) && latestValue(formattedData, m.id) != null
+  );
 
   return (
     <div className="bg-white rounded-lg shadow p-4">
@@ -153,106 +175,82 @@ const EnvironmentalChart = ({ data, onRefresh, timeRange = 24, onTimeRangeChange
         ))}
       </div>
 
-      {/* チャート */}
-      <div className="h-64">
-        {formattedData && formattedData.length > 0 ? (
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart
-              data={formattedData}
-              margin={{ top: 5, right: 5, left: 5, bottom: 5 }}
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-              <XAxis 
-                dataKey="time" 
-                tick={{ fontSize: 12 }}
-                tickMargin={5}
-                minTickGap={20}
-              />
-              <YAxis yAxisId="left" orientation="left" tick={{ fontSize: 12 }} />
-              <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 12 }} />
-              <Tooltip content={<CustomTooltip />} />
-              <Legend wrapperStyle={{ fontSize: '12px' }} />
-              
-              {selectedMetrics.includes('temperature') && (
-                <Line 
-                  yAxisId="left"
-                  type="monotone" 
-                  dataKey="temperature" 
-                  name="温度" 
-                  stroke="#ef4444" 
-                  activeDot={{ r: 6 }} 
-                  dot={false}
-                />
-              )}
-              
-              {selectedMetrics.includes('humidity') && (
-                <Line 
-                  yAxisId="left"
-                  type="monotone" 
-                  dataKey="humidity" 
-                  name="湿度" 
-                  stroke="#3b82f6" 
-                  activeDot={{ r: 6 }} 
-                  dot={false}
-                />
-              )}
-              
-              {selectedMetrics.includes('soilMoisture') && (
-                <Line 
-                  yAxisId="left"
-                  type="monotone" 
-                  dataKey="soilMoisture" 
-                  name="土壌水分" 
-                  stroke="#10b981" 
-                  activeDot={{ r: 6 }} 
-                  dot={false}
-                />
-              )}
-              
-              {selectedMetrics.includes('humidityDeficit') && (
-                <Line 
-                  yAxisId="left"
-                  type="monotone" 
-                  dataKey="humidityDeficit" 
-                  name="飽差" 
-                  stroke="#f97316" 
-                  activeDot={{ r: 6 }} 
-                  dot={false}
-                />
-              )}
-              
-              {selectedMetrics.includes('light') && (
-                <Line 
-                  yAxisId="right"
-                  type="monotone" 
-                  dataKey="light" 
-                  name="光量" 
-                  stroke="#f59e0b" 
-                  activeDot={{ r: 6 }} 
-                  dot={false}
-                />
-              )}
-              
-              {selectedMetrics.includes('co2') && (
-                <Line 
-                  yAxisId="right"
-                  type="monotone" 
-                  dataKey="co2" 
-                  name="CO2" 
-                  stroke="#8b5cf6" 
-                  activeDot={{ r: 6 }} 
-                  dot={false}
-                />
-              )}
-            </LineChart>
-          </ResponsiveContainer>
-        ) : (
-          <div className="flex justify-center items-center h-full">
-            <p className="text-gray-500">データがありません</p>
-          </div>
-        )}
-      </div>
-      
+      {/* チャート: 項目ごとに縦に並べ、時間軸をそろえる（目盛りは項目ごとに自動調整） */}
+      {formattedData.length > 0 && visibleMetrics.length > 0 ? (
+        <div className="space-y-1">
+          {visibleMetrics.map((metric, index) => {
+            const isLast = index === visibleMetrics.length - 1;
+            const latest = latestValue(formattedData, metric.id);
+            return (
+              <div key={metric.id}>
+                <div className="flex items-baseline justify-between px-1">
+                  <span className="text-xs font-medium" style={{ color: metric.color }}>
+                    {metric.name}
+                  </span>
+                  <span className="text-xs text-gray-500">
+                    現在 <span className="font-semibold text-gray-800">
+                      {latest != null ? latest.toFixed(metric.digits) : '-'}
+                    </span> {metric.unit}
+                  </span>
+                </div>
+                <div style={{ height: isLast ? 110 : 90 }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart
+                      data={formattedData}
+                      syncId="environmental"
+                      margin={{ top: 4, right: 8, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+                      {metric.id === 'humidityDeficit' && (
+                        <ReferenceArea
+                          y1={HUMIDITY_DEFICIT_RANGE.min}
+                          y2={HUMIDITY_DEFICIT_RANGE.max}
+                          fill="#22c55e"
+                          fillOpacity={0.08}
+                          ifOverflow="hidden"
+                        />
+                      )}
+                      <XAxis
+                        dataKey="time"
+                        tick={isLast ? { fontSize: 11 } : false}
+                        tickLine={isLast}
+                        height={isLast ? 24 : 1}
+                        minTickGap={20}
+                      />
+                      <YAxis
+                        width={44}
+                        tick={{ fontSize: 11 }}
+                        domain={yDomain(formattedData, metric)}
+                        allowDecimals={metric.digits > 0}
+                        tickCount={3}
+                      />
+                      <Tooltip content={<CustomTooltip metric={metric} />} />
+                      <Line
+                        type="monotone"
+                        dataKey={metric.id}
+                        name={metric.name}
+                        stroke={metric.color}
+                        strokeWidth={1.5}
+                        dot={false}
+                        activeDot={{ r: 4 }}
+                        isAnimationActive={false}
+                        connectNulls
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="flex justify-center items-center h-32">
+          <p className="text-gray-500">
+            {formattedData.length > 0 ? '表示する項目を選んでください' : 'データがありません'}
+          </p>
+        </div>
+      )}
+
       {formattedData && formattedData.length > 0 && (
         <div className="mt-2 flex items-center justify-end text-xs text-gray-500">
           <Clock className="h-3 w-3 mr-1" />
